@@ -112,6 +112,18 @@ To enable startup with the user service manager, run `systemctl --user enable cc
 - **Photo cannot be saved or trashed:** check write permissions, available space with `df -h ~`, and service logs. Verify that the desktop Trash is available to the service's user.
 - **Capture fails on another camera:** the configured preview is 960 × 720 and still capture is 2592 × 1944. Check supported modes and adjust the configuration as needed.
 
+## Hardware-free regression tests (Linux)
+
+With Python 3 and Pillow installed, run from the project directory:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The tests use temporary storage, stub Picamera2 modules, and a loopback HTTP server. They do not initialize an actual camera or read your existing album.
+Coverage includes regular media downloads, video range requests, 404 responses for missing files, filtering invalid names, symbolic links and special files, hiding active recordings, and the 100-photo gallery limit.
+These are offline software regression tests, not validation of real captures or hardware compatibility.
+
 ## Files
 
 - `app.py` — camera capture, image processing, storage, and HTTP service.

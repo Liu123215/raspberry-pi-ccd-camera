@@ -215,6 +215,38 @@ def trash_photo(name, source_folder=PHOTO_DIR):
             os.close(source_dir)
 
 
+def album_media(folder, pattern):
+    """List only regular files with the app's media naming convention."""
+    entries = []
+    for path in folder.glob('CCD_*'):
+        if not pattern.fullmatch(path.name):
+            continue
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                entries.append(path)
+        except FileNotFoundError:  # A file may be moved to Trash while listing.
+            continue
+    return sorted(entries, key=lambda path: path.name, reverse=True)
+
+
+def open_album_file(folder, name):
+    """Reject links and special files, even if they have a valid media name."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(folder / name, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise FileNotFoundError(name) from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise FileNotFoundError(name)
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'CCDCamera/1.0'
 
@@ -241,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/api/status':
             self.json_response(200, {'ready': READY, 'error': ERROR, 'recording': RECORDING})
         elif path == '/api/videos':
-            videos = sorted((p for p in VIDEO_DIR.glob('CCD_*.mp4') if VIDEO_NAME.fullmatch(p.name) and not (RECORDING and RECORDING['name'] == p.name)), key=lambda p: p.name, reverse=True)[:100]
+            videos = [p for p in album_media(VIDEO_DIR, VIDEO_NAME) if not (RECORDING and RECORDING['name'] == p.name)][:100]
             self.json_response(200, {'videos': [{'name': p.name, 'url': '/videos/' + quote(p.name)} for p in videos]})
         elif path.startswith('/videos/'):
             name = unquote(path[len('/videos/'):])
@@ -249,7 +281,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             try:
-                video = (VIDEO_DIR / name).open('rb')
+                video = open_album_file(VIDEO_DIR, name)
+            except FileNotFoundError:
+                self.send_error(404)
+                return
+            except OSError:
+                self.send_error(500, 'Video unavailable')
+                return
+            try:
                 size = os.fstat(video.fileno()).st_size
                 start, end = 0, size - 1
                 range_header = self.headers.get('Range')
@@ -277,8 +316,10 @@ class Handler(BaseHTTPRequestHandler):
                         remaining -= len(chunk)
             except (OSError, BrokenPipeError):
                 pass
+            finally:
+                video.close()
         elif path == '/api/photos':
-            photos = sorted(PHOTO_DIR.glob('CCD_*.jpg'), key=lambda p: p.name, reverse=True)[:100]
+            photos = album_media(PHOTO_DIR, PHOTO_NAME)[:100]
             self.json_response(200, {'photos': [{'name': p.name, 'url': '/photos/' + quote(p.name)} for p in photos]})
         elif path == '/stream':
             if not READY:
@@ -303,14 +344,19 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         elif path.startswith('/photos/'):
             name = unquote(path[len('/photos/'):])
-            if not re.fullmatch(r'CCD_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}\.jpg', name):
+            if not PHOTO_NAME.fullmatch(name):
                 self.send_error(404)
                 return
             try:
-                data = (PHOTO_DIR / name).read_bytes()
-                self.respond(200, data, 'image/jpeg', [('Cache-Control', 'private, max-age=3600')])
+                with open_album_file(PHOTO_DIR, name) as photo:
+                    data = photo.read()
             except FileNotFoundError:
                 self.send_error(404)
+                return
+            except OSError:
+                self.send_error(500, 'Photo unavailable')
+                return
+            self.respond(200, data, 'image/jpeg', [('Cache-Control', 'private, max-age=3600')])
         elif path == '/favicon.ico':
             self.respond(204, b'', 'image/x-icon')
         else:
