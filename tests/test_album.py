@@ -106,6 +106,44 @@ class AlbumTests(unittest.TestCase):
                          (206, 'bytes 0-4/13', b'video'))
         self.assertEqual(self.request('/videos/' + video)[2], b'video fixture')
 
+    def test_video_suffix_and_open_ended_ranges(self):
+        video = self.name('mp4')
+        (self.app.VIDEO_DIR / video).write_bytes(b'0123456789')
+        for value, expected_range, expected_body in (
+            ('bytes=-3', 'bytes 7-9/10', b'789'),
+            ('bytes=-20', 'bytes 0-9/10', b'0123456789'),
+            ('bytes=7-', 'bytes 7-9/10', b'789'),
+            ('bytes=8-100', 'bytes 8-9/10', b'89'),
+            ('bytes=8-' + '9' * 5000, 'bytes 8-9/10', b'89'),
+            ('bytes=-' + '9' * 5000, 'bytes 0-9/10', b'0123456789'),
+            ('bytes=' + '0' * 5000 + '8-', 'bytes 8-9/10', b'89'),
+        ):
+            with self.subTest(value=value[:60]):
+                status, headers, body = self.request('/videos/' + video, {'Range': value})
+                self.assertEqual(status, 206)
+                self.assertEqual(headers.get('Content-Range'), expected_range)
+                self.assertEqual(int(headers['Content-Length']), len(expected_body))
+                self.assertEqual(body, expected_body)
+
+    def test_unsatisfiable_and_invalid_video_ranges_report_size(self):
+        video = self.name('mp4')
+        (self.app.VIDEO_DIR / video).write_bytes(b'0123456789')
+        for value in ('', 'bytes=10-', 'bytes=6-4', 'bytes=-0', 'bytes=-',
+                      'bytes=0-1,4-5', 'bytes=' + '9' * 5000 + '-'):
+            with self.subTest(value=value[:60]):
+                status, headers, _ = self.request('/videos/' + video, {'Range': value})
+                self.assertEqual(status, 416)
+                self.assertEqual(headers.get('Content-Range'), 'bytes */10')
+
+    def test_empty_video_has_no_satisfiable_range(self):
+        video = self.name('mp4')
+        (self.app.VIDEO_DIR / video).touch()
+        status, headers, body = self.request('/videos/' + video)
+        self.assertEqual((status, headers['Content-Length'], body), (200, '0', b''))
+        status, headers, _ = self.request('/videos/' + video, {'Range': 'bytes=-1'})
+        self.assertEqual(status, 416)
+        self.assertEqual(headers.get('Content-Range'), 'bytes */0')
+
     def test_missing_media_returns_http_404(self):
         self.assertEqual(self.request('/photos/' + self.name('jpg'))[0], 404)
         self.assertEqual(self.request('/videos/' + self.name('mp4'))[0], 404)

@@ -121,7 +121,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 The tests use temporary storage, stub Picamera2 modules, and a loopback HTTP server. They do not initialize an actual camera or read your existing album.
-Coverage includes regular media downloads, video range requests, 404 responses for missing files, filtering invalid names, symbolic links and special files, hiding active recordings, and the 100-photo gallery limit.
+Coverage includes regular media downloads, video byte-range requests (bounded, open-ended and suffix ranges, plus 416 responses for invalid ranges), 404 responses for missing files, filtering invalid names, symbolic links and special files, hiding active recordings, and the 100-photo gallery limit.
 These are offline software regression tests, not validation of real captures or hardware compatibility.
 
 ## Files

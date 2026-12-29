@@ -247,6 +247,31 @@ def open_album_file(folder, name):
         raise
 
 
+def video_byte_range(header, size):
+    """Parse one byte range, including suffix ranges, without huge integers."""
+    match = re.fullmatch(r'bytes=([0-9]*)-([0-9]*)', header)
+    if not match or size <= 0:
+        return None
+    first, last = match.groups()
+    if not first and not last:
+        return None
+
+    def bounded_decimal(value):
+        # Values larger than the file have the same effect as this sentinel.
+        # Avoid converting unbounded decimal strings from a request to int.
+        value = value.lstrip('0')
+        if len(value) > len(str(size)):
+            return size + 1
+        return int(value or '0')
+
+    if not first:
+        length = bounded_decimal(last)
+        return (max(0, size - length), size - 1) if length else None
+    start = bounded_decimal(first)
+    end = min(size - 1, bounded_decimal(last)) if last else size - 1
+    return (start, end) if start <= end else None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'CCDCamera/1.0'
 
@@ -292,19 +317,20 @@ class Handler(BaseHTTPRequestHandler):
                 size = os.fstat(video.fileno()).st_size
                 start, end = 0, size - 1
                 range_header = self.headers.get('Range')
-                if range_header:
-                    match = re.fullmatch(r'bytes=(\d+)-(\d*)', range_header)
-                    if not match or int(match.group(1)) >= size:
-                        video.close(); self.send_error(416); return
-                    start = int(match.group(1))
-                    end = min(int(match.group(2)), end) if match.group(2) else end
-                    if end < start:
-                        video.close(); self.send_error(416); return
-                self.send_response(206 if range_header else 200)
+                if range_header is not None:
+                    requested = video_byte_range(range_header, size)
+                    if requested is None:
+                        self.respond(416, b'', 'text/plain; charset=utf-8',
+                                     [('Accept-Ranges', 'bytes'),
+                                      ('Content-Range', f'bytes */{size}')])
+                        return
+                    start, end = requested
+                self.send_response(206 if range_header is not None else 200)
                 self.send_header('Content-Type', 'video/mp4')
                 self.send_header('Accept-Ranges', 'bytes')
                 self.send_header('Content-Length', str(end - start + 1))
-                if range_header: self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+                if range_header is not None:
+                    self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
                 self.end_headers()
                 with video:
                     video.seek(start)
