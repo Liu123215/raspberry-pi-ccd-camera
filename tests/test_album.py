@@ -12,6 +12,7 @@ import types
 import unittest
 from http.client import HTTPConnection
 from unittest import mock
+from urllib.parse import unquote
 
 
 class AlbumTests(unittest.TestCase):
@@ -58,6 +59,10 @@ class AlbumTests(unittest.TestCase):
         self.app.PHOTO_DIR.mkdir()
         self.app.VIDEO_DIR.mkdir()
         self.app.RECORDING = None
+        self.trash = root / 'data home' / 'Trash'
+        xdg = mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(self.trash.parent)})
+        xdg.start()
+        self.addCleanup(xdg.stop)
 
         class QuietHandler(self.app.Handler):
             def log_message(self, format, *args):
@@ -73,10 +78,10 @@ class AlbumTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(2)
 
-    def request(self, path, headers=None):
+    def request(self, path, headers=None, method='GET'):
         conn = HTTPConnection('127.0.0.1', self.server.server_address[1], timeout=2)
         try:
-            conn.request('GET', path, headers=headers or {})
+            conn.request(method, path, headers=headers or {})
             response = conn.getresponse()
             return response.status, dict(response.getheaders()), response.read()
         finally:
@@ -168,6 +173,81 @@ class AlbumTests(unittest.TestCase):
                     status, _, body = self.request('/' + kind + '/' + name)
                     self.assertEqual(status, 404)
                     self.assertNotIn(b'fixture not in album', body)
+
+    def delete_media(self, kind, name, trusted=True):
+        origin = ('http://127.0.0.1:' + str(self.server.server_address[1])
+                  if trusted else 'http://example.invalid')
+        return self.request('/api/' + kind + '/' + name, {'Origin': origin}, method='DELETE')
+
+    def test_regular_media_moves_to_trash_with_restorable_metadata(self):
+        for kind, extension, folder in (
+            ('photos', 'jpg', self.app.PHOTO_DIR),
+            ('videos', 'mp4', self.app.VIDEO_DIR),
+        ):
+            with self.subTest(kind=kind):
+                name = self.name(extension)
+                source = folder / name
+                content = (kind + ' fixture').encode()
+                source.write_bytes(content)
+                status, _, body = self.delete_media(kind, name)
+                self.assertEqual((status, json.loads(body)), (200, {'ok': True}))
+                self.assertFalse(source.exists())
+                self.assertEqual(self.entries(kind), [])
+                matches = list((self.trash / 'files').glob('*.' + extension))
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0].read_bytes(), content)
+                metadata = self.trash / 'info' / (matches[0].name + '.trashinfo')
+                lines = metadata.read_text().splitlines()
+                self.assertEqual(lines[0], '[Trash Info]')
+                self.assertEqual(unquote(lines[1]), 'Path=' + str(source))
+                self.assertRegex(lines[2], r'^DeletionDate=[0-9]{4}-[0-9]{2}-[0-9]{2}T')
+
+    def test_delete_protected_media_preserves_files(self):
+        photo = self.name('jpg')
+        video = self.name('mp4')
+        (self.app.PHOTO_DIR / photo).write_bytes(b'photo fixture')
+        (self.app.VIDEO_DIR / video).write_bytes(b'active video fixture')
+        self.app.RECORDING = {'name': video, 'started': 0}
+        self.assertEqual(self.delete_media('photos', photo, trusted=False)[0], 403)
+        self.assertEqual(self.delete_media('videos', video)[0], 400)
+        self.assertTrue((self.app.PHOTO_DIR / photo).is_file())
+        self.assertTrue((self.app.VIDEO_DIR / video).is_file())
+        self.assertFalse(self.trash.exists())
+
+    def test_delete_special_entries_does_not_block_album_or_move_files(self):
+        source_dir = self.app.PHOTO_DIR
+        target = Path(self.media.name) / 'target-fixture'
+        target.write_bytes(b'outside album')
+        link = source_dir / self.name('jpg', '100001')
+        directory = source_dir / self.name('jpg', '100002')
+        fifo = source_dir / self.name('jpg', '100003')
+        link.symlink_to(target)
+        directory.mkdir()
+        os.mkfifo(fifo)
+
+        self.assertEqual(self.delete_media('photos', link.name)[0], 404)
+        self.assertEqual(self.delete_media('photos', directory.name)[0], 404)
+        try:
+            self.assertEqual(self.delete_media('photos', fifo.name)[0], 404)
+        finally:
+            # Release the old implementation's blocked FIFO open, if present,
+            # so a failing test cannot leave the server thread or lock stuck.
+            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                self.assertTrue(self.app.TRASH_LOCK.acquire(timeout=3))
+                self.app.TRASH_LOCK.release()
+            finally:
+                os.close(fd)
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(directory.is_dir())
+        self.assertTrue(fifo.is_fifo())
+        self.assertEqual(target.read_bytes(), b'outside album')
+        self.assertEqual(list((self.trash / 'files').iterdir()), [])
+        self.assertEqual(list((self.trash / 'info').iterdir()), [])
+        later = source_dir / self.name('jpg', '100004')
+        later.write_bytes(b'valid fixture')
+        self.assertEqual(self.delete_media('photos', later.name)[0], 200)
+        self.assertFalse(later.exists())
 
     def test_current_recording_is_hidden(self):
         video = self.name('mp4')

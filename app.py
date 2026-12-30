@@ -158,7 +158,10 @@ def trash_photo(name, source_folder=PHOTO_DIR):
         source_dir = os.open(source_folder, flags)
         try:
             try:
-                source = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0), dir_fd=source_dir)
+                # Do not wait for a writer if a special file is named like a photo.
+                # fstat below rejects non-regular files without blocking the trash lock.
+                source = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+                                 | getattr(os, 'O_NONBLOCK', 0), dir_fd=source_dir)
             except OSError as exc:
                 if exc.errno in (errno.ENOENT, errno.ELOOP):
                     raise FileNotFoundError(name) from exc
