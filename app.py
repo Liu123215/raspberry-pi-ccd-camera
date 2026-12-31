@@ -203,12 +203,17 @@ def trash_photo(name, source_folder=PHOTO_DIR):
                             raise OSError('照片在删除时发生变化，请重试')
                         os.unlink(name, dir_fd=source_dir)
                     except BaseException:
-                        if created:
-                            try:
-                                os.unlink(trash_name, dir_fd=dest_dir)
-                            except FileNotFoundError:
-                                pass
-                        metadata.unlink(missing_ok=True)
+                        try:
+                            if created:
+                                try:
+                                    os.unlink(trash_name, dir_fd=dest_dir)
+                                except FileNotFoundError:
+                                    pass
+                        finally:
+                            # Attempt metadata cleanup even when removing an
+                            # incomplete destination fails. Do not advertise
+                            # a failed copy as a valid, restorable Trash item.
+                            metadata.unlink(missing_ok=True)
                         raise
                 finally:
                     os.close(dest_dir)

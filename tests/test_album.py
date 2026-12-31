@@ -1,5 +1,6 @@
 """Offline album HTTP regressions: no Picamera2 import or real camera capture."""
 
+import errno
 import importlib.util
 import json
 import os
@@ -248,6 +249,50 @@ class AlbumTests(unittest.TestCase):
         later.write_bytes(b'valid fixture')
         self.assertEqual(self.delete_media('photos', later.name)[0], 200)
         self.assertFalse(later.exists())
+
+    def test_copy_failure_rolls_back_partial_trash_file_and_metadata(self):
+        self.assert_failed_copy_cleanup(block_dest_cleanup=False)
+
+    def test_copy_failure_does_not_leave_metadata_if_partial_cleanup_fails(self):
+        self.assert_failed_copy_cleanup(block_dest_cleanup=True)
+
+    def assert_failed_copy_cleanup(self, block_dest_cleanup):
+        name = self.name('jpg')
+        source = self.app.PHOTO_DIR / name
+        content = b'complete photo fixture'
+        source.write_bytes(content)
+        real_unlink = os.unlink
+
+        def partial_copy(inp, out):
+            out.write(inp.read(4))
+            raise OSError(errno.ENOSPC, 'synthetic disk full')
+
+        def unlink(path, *, dir_fd=None):
+            if (block_dest_cleanup and dir_fd is not None and isinstance(path, str)
+                    and path.startswith(name[:-4] + '-') and path.endswith('.jpg')):
+                raise PermissionError(errno.EACCES, 'synthetic trash cleanup denied')
+            return real_unlink(path, dir_fd=dir_fd)
+
+        # Force the supported cross-filesystem copy path and make the copy fail
+        # after writing bytes. The original must remain, regardless of cleanup.
+        with mock.patch.object(self.app.os, 'link', side_effect=OSError(errno.EXDEV, 'synthetic cross-device link')), \
+                mock.patch.object(self.app.shutil, 'copyfileobj', side_effect=partial_copy), \
+                mock.patch.object(self.app.os, 'unlink', side_effect=unlink):
+            self.assertEqual(self.delete_media('photos', name)[0], 500)
+        self.assertEqual(source.read_bytes(), content)
+        self.assertEqual(self.entries('photos'), [name])
+        self.assertEqual(list((self.trash / 'info').iterdir()), [])
+        leftovers = list((self.trash / 'files').iterdir())
+        if block_dest_cleanup:
+            # An OS-denied unlink may leave an orphan, but never a restorable
+            # metadata entry for a truncated copy. No original media is lost.
+            self.assertEqual(len(leftovers), 1)
+            self.assertEqual(leftovers[0].read_bytes(), content[:4])
+        else:
+            self.assertEqual(leftovers, [])
+        # A later request must proceed after the failed operation.
+        self.assertEqual(self.delete_media('photos', name)[0], 200)
+        self.assertFalse(source.exists())
 
     def test_current_recording_is_hidden(self):
         video = self.name('mp4')
