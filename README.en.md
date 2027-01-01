@@ -123,6 +123,7 @@ python3 -m unittest discover -s tests -v
 The tests use temporary storage, stub Picamera2 modules, and a loopback HTTP server. They do not initialize an actual camera or read your existing album.
 Coverage includes regular media downloads, video byte-range requests (bounded, open-ended and suffix ranges, plus 416 responses for invalid ranges), 404 responses for missing files, filtering invalid names, symbolic links and special files, hiding active recordings, and the 100-photo gallery limit.
 Trash tests verify that regular media is moved with restorable metadata, special files do not block subsequent operations, and cross-origin delete requests and active recordings are rejected. Simulated cross-filesystem copy and cleanup failures check that the original remains, incomplete-copy metadata cleanup is still attempted, and later operations can proceed. If the system denies removal of the incomplete copy, an orphan file may remain.
+A recording-stop race regression also checks that the album list, video download and Trash requests handle a stable recording-state snapshot; a subsequent request can access the completed video.
 These are offline software regression tests, not validation of real captures or hardware compatibility.
 
 ## Files

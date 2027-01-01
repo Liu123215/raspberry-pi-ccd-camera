@@ -301,6 +301,42 @@ class AlbumTests(unittest.TestCase):
         self.assertEqual(self.entries('videos'), [])
         self.assertEqual(self.request('/videos/' + video)[0], 404)
 
+    def test_video_listing_survives_recording_stopping_during_request(self):
+        video = self.name('mp4')
+        (self.app.VIDEO_DIR / video).write_bytes(b'video fixture')
+        app = self.app
+
+        class StoppingRecording(dict):
+            def __bool__(self):
+                # Model a recording stopping just after the request reads its
+                # state; the prior recording object remains a valid snapshot.
+                app.RECORDING = None
+                return True
+
+        app.RECORDING = StoppingRecording(name=video, started=0)
+        self.assertEqual(self.entries('videos'), [])
+        self.assertEqual(self.entries('videos'), [video])
+
+    def test_video_download_and_delete_survive_recording_stopping(self):
+        video = self.name('mp4')
+        source = self.app.VIDEO_DIR / video
+        source.write_bytes(b'video fixture')
+        app = self.app
+
+        class StoppingRecording(dict):
+            def __bool__(self):
+                app.RECORDING = None
+                return True
+
+        app.RECORDING = StoppingRecording(name=video, started=0)
+        self.assertEqual(self.request('/videos/' + video)[0], 404)
+        self.assertEqual(self.request('/videos/' + video)[2], b'video fixture')
+        app.RECORDING = StoppingRecording(name=video, started=0)
+        self.assertEqual(self.delete_media('videos', video)[0], 400)
+        self.assertEqual(source.read_bytes(), b'video fixture')
+        self.assertEqual(self.delete_media('videos', video)[0], 200)
+        self.assertFalse(source.exists())
+
     def test_gallery_limit_preserves_older_files(self):
         names = [self.name('jpg', f'{i:06x}') for i in range(101)]
         for name in names:

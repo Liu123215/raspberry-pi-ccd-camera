@@ -306,11 +306,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/api/status':
             self.json_response(200, {'ready': READY, 'error': ERROR, 'recording': RECORDING})
         elif path == '/api/videos':
-            videos = [p for p in album_media(VIDEO_DIR, VIDEO_NAME) if not (RECORDING and RECORDING['name'] == p.name)][:100]
+            entries = album_media(VIDEO_DIR, VIDEO_NAME)
+            # Snapshot the recording state: stop_video can clear it concurrently.
+            recording = RECORDING
+            videos = [p for p in entries if not (recording and recording['name'] == p.name)][:100]
             self.json_response(200, {'videos': [{'name': p.name, 'url': '/videos/' + quote(p.name)} for p in videos]})
         elif path.startswith('/videos/'):
             name = unquote(path[len('/videos/'):])
-            if not VIDEO_NAME.fullmatch(name) or (RECORDING and RECORDING['name'] == name):
+            recording = RECORDING
+            if not VIDEO_NAME.fullmatch(name) or (recording and recording['name'] == name):
                 self.send_error(404)
                 return
             try:
@@ -441,7 +445,8 @@ class Handler(BaseHTTPRequestHandler):
         is_video = path.startswith('/api/videos/')
         name = unquote(path[len('/api/videos/'):] if is_video else path[len('/api/photos/'):])
         try:
-            if is_video and RECORDING and RECORDING['name'] == name:
+            recording = RECORDING
+            if is_video and recording and recording['name'] == name:
                 raise ValueError('录像正在录制，不能删除')
             trash_photo(name, VIDEO_DIR if is_video else PHOTO_DIR)
             self.json_response(200, {'ok': True})
